@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: qq-bot-cloud
+    env: python
+    plan: free
+    region: singapore
+    buildCommand: "pip install -r requirements.txt"
+    startCommand: "python app.py"
+    healthCheckPath: /
+    envVars:
+      - key: ADMIN_SECRET
+        generateValue: true

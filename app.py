@@ -1,0 +1,127 @@
+# -*- coding: utf-8 -*-
+"""
+纯 QQ 机器人云端服务（用户自助部署版）
+只运行 QQ 机器人（botpy），不含任何聊天室代码。
+- POST /api/config : 上传机器人配置（X-Admin-Secret 鉴权）
+- GET  /api/status : 机器人在线状态
+- GET  /           : 健康检查（保活）
+环境变量：PORT, ADMIN_SECRET, BOT_TOKEN(可选)
+"""
+import asyncio, base64, hashlib, hmac, json, os, time, traceback
+from pathlib import Path
+from aiohttp import web
+
+BASE = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE / "data")))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+PORT = int(os.environ.get("PORT", "10000"))
+ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
+CONFIG_FILE = DATA_DIR / "config.json"
+BOT_DIR = BASE / "bot"
+
+_bot_state = {"online": False, "appid": "", "message": ""}
+_bot_restart_flag = asyncio.Event()
+
+
+def _check_admin(request):
+    if not ADMIN_SECRET:
+        return True
+    h = request.headers.get("X-Admin-Secret", "")
+    return bool(h and hmac.compare_digest(h, ADMIN_SECRET))
+
+
+async def health(request):
+    return web.Response(text="OK", content_type="text/plain")
+
+
+async def api_status(request):
+    return web.json_response({
+        "ok": True, "bot_online": _bot_state.get("online", False),
+        "appid": _bot_state.get("appid", ""), "message": _bot_state.get("message", ""),
+        "ts": int(time.time()),
+    })
+
+
+async def api_config(request):
+    raw = await request.read()
+    if not _check_admin(request):
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    try:
+        cfg = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return web.json_response({"ok": False, "error": "bad json"}, status=400)
+    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("[CFG] 收到配置，重启机器人...", flush=True)
+    _bot_restart_flag.set()
+    return web.json_response({"ok": True, "message": "配置已接收，机器人重启中"})
+
+
+async def run_bot():
+    import sys
+    os.environ["QQBOT_CLOUD"] = "1"
+    sys.path.insert(0, str(BOT_DIR))
+    try:
+        import cloud_compat
+        cloud_compat.apply()
+    except Exception as e:
+        print(f"[COMPAT] {e}", flush=True)
+    while True:
+        _bot_restart_flag.clear()
+        try:
+            cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            print("[BOT] 等待配置上传...", flush=True)
+            _bot_state.update({"online": False, "message": "等待配置"})
+            await _bot_restart_flag.wait()
+            continue
+        appid = str(cfg.get("appid") or "").strip()
+        secret = str(cfg.get("secret") or "").strip()
+        if not appid or not secret:
+            print("[BOT] AppID/Secret 未配置，等待配置", flush=True)
+            _bot_state.update({"online": False, "message": "等待配置"})
+            await _bot_restart_flag.wait()
+            continue
+        _bot_state.update({"appid": appid, "online": True, "message": "运行中"})
+        task = None
+        try:
+            from core.config import Config
+            from core.bot import QQBot
+            bot = QQBot(Config(CONFIG_FILE))
+            print(f"[BOT] 启动 AppID={appid}", flush=True)
+            task = asyncio.create_task(bot.start(appid, secret))
+            await _bot_restart_flag.wait()
+            print("[BOT] 收到新配置，重启", flush=True)
+        except Exception as e:
+            print(f"[BOT] 启动失败: {e}", flush=True)
+            traceback.print_exc()
+            _bot_state.update({"online": False, "message": f"启动失败: {str(e)[:80]}"})
+            await asyncio.sleep(10)
+        finally:
+            if task and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except Exception:
+                    pass
+            _bot_state["online"] = False
+
+
+async def main():
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/api/status", api_status)
+    app.router.add_post("/api/config", api_config)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    print(f"[SERVER] QQ机器人云端服务 listening on {PORT}", flush=True)
+    asyncio.create_task(run_bot())
+    while True:
+        await asyncio.sleep(3600)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

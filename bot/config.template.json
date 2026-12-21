@@ -1,0 +1,50 @@
+{
+  "appid": "",
+  "secret": "",
+  "owner_openid": "",
+  "owner_openids": [],
+  "bot_openids": [],
+  "enabled": true,
+  "features_enabled": {
+    "ai_chat": true,
+    "draw": true,
+    "music": true,
+    "persona": true,
+    "camera": true,
+    "bili_video": true,
+    "link_parser": true,
+    "group_admin": true,
+    "stickers": true,
+    "keywords": true,
+    "access_control": true
+  },
+  "ai": {
+    "enabled": true,
+    "api_base": "https://api.openai.com/v1",
+    "api_key": "",
+    "model": "gpt-4o-mini",
+    "max_tokens": 512,
+    "temperature": 0.7,
+    "system_prompt": "你是一个友好的QQ群助手，用简短、自然的方式回答问题。",
+    "context_turns": 10
+  },
+  "cookies": {
+    "kugou_cookie": "",
+    "bilibili_cookie": "",
+    "kuaishou_cookie": ""
+  },
+  "bili": {
+    "cookie": ""
+  },
+  "rules": {
+    "reply_non_at": false,
+    "user_blacklist": [],
+    "keywords": []
+  },
+  "draw": {
+    "enabled": true,
+    "api_base": "",
+    "api_key": "",
+    "model": ""
+  }
+}
