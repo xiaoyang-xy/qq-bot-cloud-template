@@ -19,7 +19,7 @@ ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
 CONFIG_FILE = DATA_DIR / "config.json"
 BOT_DIR = BASE / "bot"
 
-_bot_state = {"online": False, "appid": "", "message": ""}
+_bot_state = {"online": False, "appid": "", "message": "", "bots": [], "count": 0}
 _bot_restart_flag = asyncio.Event()
 
 
@@ -38,6 +38,7 @@ async def api_status(request):
     return web.json_response({
         "ok": True, "bot_online": _bot_state.get("online", False),
         "appid": _bot_state.get("appid", ""), "message": _bot_state.get("message", ""),
+        "count": _bot_state.get("count", 0), "bots": _bot_state.get("bots", []),
         "ts": int(time.time()),
     })
 
@@ -51,12 +52,14 @@ async def api_config(request):
     except Exception:
         return web.json_response({"ok": False, "error": "bad json"}, status=400)
     CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("[CFG] 收到配置，重启机器人...", flush=True)
+    n = len(cfg.get("bots", [])) if isinstance(cfg, dict) else 0
+    print(f"[CFG] 收到配置（{n} 个机器人），重启机器人...", flush=True)
     _bot_restart_flag.set()
     return web.json_response({"ok": True, "message": "配置已接收，机器人重启中"})
 
 
 async def run_bot():
+    """启动多个 botpy QQBot；配置变更时全部重启。"""
     import sys
     os.environ["QQBOT_CLOUD"] = "1"
     sys.path.insert(0, str(BOT_DIR))
@@ -65,44 +68,74 @@ async def run_bot():
         cloud_compat.apply()
     except Exception as e:
         print(f"[COMPAT] {e}", flush=True)
+
     while True:
         _bot_restart_flag.clear()
         try:
             cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         except Exception:
             print("[BOT] 等待配置上传...", flush=True)
-            _bot_state.update({"online": False, "message": "等待配置"})
+            _bot_state.update({"online": False, "message": "等待配置", "bots": [], "count": 0})
             await _bot_restart_flag.wait()
             continue
-        appid = str(cfg.get("appid") or "").strip()
-        secret = str(cfg.get("secret") or "").strip()
-        if not appid or not secret:
-            print("[BOT] AppID/Secret 未配置，等待配置", flush=True)
-            _bot_state.update({"online": False, "message": "等待配置"})
+
+        bots = cfg.get("bots") if isinstance(cfg, dict) else None
+        if not isinstance(bots, list):
+            bots = [cfg] if isinstance(cfg, dict) and cfg.get("appid") else []
+
+        valid = []
+        for b in bots:
+            if not isinstance(b, dict):
+                continue
+            appid = str(b.get("appid") or "").strip()
+            secret = str(b.get("secret") or "").strip()
+            if appid and secret:
+                valid.append((appid, secret, b))
+
+        if not valid:
+            print("[BOT] 无有效机器人配置，等待配置", flush=True)
+            _bot_state.update({"online": False, "message": "等待配置", "bots": [], "count": 0})
             await _bot_restart_flag.wait()
             continue
-        _bot_state.update({"appid": appid, "online": True, "message": "运行中"})
-        task = None
+
+        bot_files = []
+        for appid, secret, b in valid:
+            safe = "".join(c for c in appid if c.isalnum() or c in "-_")[:40]
+            bf = DATA_DIR / f"bot_{safe}.json"
+            bf.write_text(json.dumps(b, ensure_ascii=False, indent=2), encoding="utf-8")
+            bot_files.append((appid, secret, bf))
+
+        status_bots = [{"appid": a, "secret": (sec[:4] + "***") if sec else ""} for a, sec, _ in valid]
+        _bot_state.update({"online": True, "count": len(valid), "bots": status_bots,
+                           "appid": valid[0][0], "message": f"运行中 {len(valid)} 个机器人"})
+
+        tasks = []
         try:
             from core.config import Config
             from core.bot import QQBot
-            bot = QQBot(Config(CONFIG_FILE))
-            print(f"[BOT] 启动 AppID={appid}", flush=True)
-            task = asyncio.create_task(bot.start(appid, secret))
+            for appid, secret, bf in bot_files:
+                try:
+                    config = Config(bf)
+                    bot = QQBot(config)
+                    print(f"[BOT] 启动 AppID={appid}", flush=True)
+                    tasks.append(asyncio.create_task(bot.start(appid, secret)))
+                except Exception as e:
+                    print(f"[BOT] AppID={appid} 启动失败: {e}", flush=True)
             await _bot_restart_flag.wait()
-            print("[BOT] 收到新配置，重启", flush=True)
+            print("[BOT] 收到新配置，全部重启", flush=True)
         except Exception as e:
-            print(f"[BOT] 启动失败: {e}", flush=True)
+            print(f"[BOT] 启动异常: {e}", flush=True)
             traceback.print_exc()
             _bot_state.update({"online": False, "message": f"启动失败: {str(e)[:80]}"})
             await asyncio.sleep(10)
         finally:
-            if task and not task.done():
-                task.cancel()
-                try:
-                    await task
-                except Exception:
-                    pass
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+                    try:
+                        await t
+                    except Exception:
+                        pass
             _bot_state["online"] = False
 
 
