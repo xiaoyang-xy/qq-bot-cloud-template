@@ -16,6 +16,7 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PORT = int(os.environ.get("PORT", "10000"))
 ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
+CONTROL_SECRET = os.environ.get("CONTROL_SECRET", "")
 CONFIG_FILE = DATA_DIR / "config.json"
 BOT_DIR = BASE / "bot"
 
@@ -34,6 +35,7 @@ if not CONFIG_FILE.exists():
 
 _bot_state = {"online": False, "appid": "", "message": "", "bots": [], "count": 0}
 _bot_restart_flag = asyncio.Event()
+_active_bots = []
 
 
 def _check_admin(request):
@@ -54,6 +56,28 @@ async def api_status(request):
         "count": _bot_state.get("count", 0), "bots": _bot_state.get("bots", []),
         "ts": int(time.time()),
     })
+
+
+
+async def api_command(request):
+    """云端反向控制：点歌 / 指令 / 主动推送 / 状态查询"""
+    if not CONTROL_SECRET:
+        return web.json_response({"ok": False, "error": "CONTROL_SECRET 未配置"}, status=503)
+    h = request.headers.get("X-Control-Secret", "")
+    if not hmac.compare_digest(h, CONTROL_SECRET):
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "bad json"}, status=400)
+    try:
+        import sys
+        sys.path.insert(0, str(BOT_DIR))
+        import control
+        result = await control.dispatch(_active_bots, payload, CONTROL_SECRET)
+        return web.json_response(result)
+    except Exception as e:
+        return web.json_response({"ok": False, "error": f"{type(e).__name__}: {e}"}, status=500)
 
 
 async def api_config(request):
@@ -83,6 +107,7 @@ async def run_bot():
         print(f"[COMPAT] {e}", flush=True)
 
     while True:
+        _active_bots.clear()
         _bot_restart_flag.clear()
         try:
             cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -122,7 +147,7 @@ async def run_bot():
         _bot_state.update({"online": True, "count": len(valid), "bots": status_bots,
                            "appid": valid[0][0], "message": f"运行中 {len(valid)} 个机器人"})
 
-        tasks = []
+        _active_bots[:] = [b for _, _, b in [(a, s, bf) for a, s, bf in bot_files]] if False else _active_bots
         try:
             from core.config import Config
             from core.bot import QQBot
@@ -132,6 +157,8 @@ async def run_bot():
                     bot = QQBot(config)
                     print(f"[BOT] 启动 AppID={appid}", flush=True)
                     tasks.append(asyncio.create_task(bot.start(appid, secret)))
+                    # ACTIVE_BOTS_REGISTER
+                    _active_bots.append(bot)
                 except Exception as e:
                     print(f"[BOT] AppID={appid} 启动失败: {e}", flush=True)
             await _bot_restart_flag.wait()
@@ -157,6 +184,7 @@ async def main():
     app.router.add_get("/", health)
     app.router.add_get("/api/status", api_status)
     app.router.add_post("/api/config", api_config)
+    app.router.add_post("/api/command", api_command)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
