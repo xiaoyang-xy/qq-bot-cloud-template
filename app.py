@@ -19,6 +19,19 @@ ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "")
 CONFIG_FILE = DATA_DIR / "config.json"
 BOT_DIR = BASE / "bot"
 
+# Bootstrap config from env (for hosts with no upload/manage UI on free tier)
+if not CONFIG_FILE.exists():
+    _b64 = os.environ.get("BOT_CONFIG_B64", "").strip()
+    if _b64:
+        try:
+            import base64 as _b64mod
+            _raw = _b64mod.b64decode(_b64)
+            json.loads(_raw.decode("utf-8"))  # validate
+            CONFIG_FILE.write_bytes(_raw)
+            print("[CFG] config.json bootstrapped from BOT_CONFIG_B64", flush=True)
+        except Exception as _e:
+            print(f"[CFG] BOT_CONFIG_B64 bootstrap failed: {_e}", flush=True)
+
 _bot_state = {"online": False, "appid": "", "message": "", "bots": [], "count": 0}
 _bot_restart_flag = asyncio.Event()
 
