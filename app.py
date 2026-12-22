@@ -147,7 +147,6 @@ async def run_bot():
         _bot_state.update({"online": True, "count": len(valid), "bots": status_bots,
                            "appid": valid[0][0], "message": f"运行中 {len(valid)} 个机器人"})
 
-        _active_bots[:] = [b for _, _, b in [(a, s, bf) for a, s, bf in bot_files]] if False else _active_bots
         try:
             from core.config import Config
             from core.bot import QQBot
