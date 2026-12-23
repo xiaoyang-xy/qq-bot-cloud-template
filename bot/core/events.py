@@ -36,13 +36,31 @@ class EventHandler:
 
     # ========== 群消息入口（由 bot.py 注册）==========
 
+    def _content_mentions_bot(self, message) -> bool:
+        """从 content 的 <@openid> 标签判断这条群消息是否 @ 了机器人自己。
+        QQ 群机器人经常把 @ 消息走 group_message_create 下发（at=False），
+        所以不能只依赖事件名，必须再看 content。"""
+        import re
+        text = (getattr(message, 'content', None) or '')
+        mentions = [x for x in re.findall(r'<@([^>]+)>', text) if x]
+        if not mentions:
+            return False
+        ids = set(str(x) for x in (getattr(self.bot, 'bot_openids', None) or []))
+        ids |= set(str(x) for x in self._bot_openids())
+        # 也把 config 里的 owner/bot 字段补齐
+        try:
+            ids |= set(str(x) for x in (self.config.get('bot_openids') or []))
+        except Exception:
+            pass
+        return any(m in ids for m in mentions)
+
     async def on_group_message_at(self, message: GroupMessage):
         """群里 @ 机器人的消息"""
         await self._handle_group_message(message, is_at=True)
 
     async def on_group_message_plain(self, message: GroupMessage):
-        """群里普通消息（非@）"""
-        await self._handle_group_message(message, is_at=False)
+        """群里普通消息（非@；但 content 含 <@机器人openid> 时按 @ 处理）"""
+        await self._handle_group_message(message, is_at=self._content_mentions_bot(message))
 
     async def on_c2c_message(self, message: C2CMessage):
         if not self.config.global_enabled():  # GATE-TOTAL-C2C
@@ -155,7 +173,8 @@ class EventHandler:
 
         logger.info(
             f"[GROUP] gid={group_openid} uid={member_openid} "
-            f"at={is_at} text={text[:60]!r} images={len(images)}"
+            f"at={is_at} bot_ids={getattr(self.bot, 'bot_openids', [])} "
+            f"text={text[:60]!r} images={len(images)}"
         )
 
         # ① 去重
@@ -225,20 +244,20 @@ class EventHandler:
         if not is_at:
             if not owner:
                 if not reply_non_at and not images:
-                    logger.debug("[NOAT] 非主人没@我，跳过")
+                    logger.info("[NOAT] 非主人没@我，跳过 uid=%s text=%r", member_openid[:8], text[:40])
                     return
             else:
                 # 主人：从 content 解析被 @ 的人，排除 bot 自己（自动学习）和本人
                 import re
                 at_ids = [x for x in re.findall(r"<@([^>]+)>", text or "") if x]
-                bot_openids = set(self._bot_openids())
+                bot_openids = set(str(x) for x in (getattr(self.bot, 'bot_openids', None) or []))
+                bot_openids |= set(str(x) for x in self._bot_openids())
                 others = [oid for oid in at_ids if oid != member_openid and oid not in bot_openids]
                 if others:
-                    # 候选：@了非主人、非已知 bot 的 id。若这是唯一被@者且内容是命令式，
-                    # 无法确定是不是 @ 我 —— 记入待学习，避免误静默。
-                    logger.debug("[OWNER-SILENT] 主人@了别人(%d人)，不抢话", len(others))
+                    logger.info("[OWNER-SILENT] 主人@了别人(%d人)，不抢话", len(others))
                     return
                 # 只@我(或没@人) → 随口说，强制回
+                logger.info("[OWNER-BYPASS] 主人未@他人，放行 uid=%s", member_openid[:8])
         # 继续走下面的流程（AI/规则等）
 
         # ⑥ AI 回复（兜底）
