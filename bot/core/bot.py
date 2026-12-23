@@ -52,11 +52,14 @@ class QQBot(Client):
         # 超时设为 30s（botpy 默认 5s 太短，媒体上传会超时）
         super().__init__(intents=intents, timeout=30)
         self.config = config
+        # 机器人自身在群 @ 标签里的 openid（配置 bot_openids / bot_openid）
+        # 供 events.py 判定 content 里的 <@openid> 是否 @ 我
+        _ids = config.get('bot_openids') or []
+        _single = config.get('bot_openid') or ''
+        self.bot_openids = [str(x) for x in (list(_ids) + ([_single] if _single else [])) if x]
         self.events = EventHandler(self, config)
         # App<->Bot 共享桥接（读 App 写入的配置/开关，写回状态供 App 显示）
-        import os as _os_c
-        _cloud = _os_c.environ.get('QQBOT_CLOUD','') == '1'
-        self.bridge = BotBridge(config, getattr(config, "path", "config.json")) if (BotBridge and not _cloud) else None
+        self.bridge = BotBridge(config, getattr(config, "path", "config.json")) if BotBridge else None
         if self.bridge:
             self.bridge.start()
         self.plugins = PluginManager(self, config)
