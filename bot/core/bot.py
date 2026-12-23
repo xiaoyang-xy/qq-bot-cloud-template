@@ -102,6 +102,13 @@ class QQBot(Client):
                     or ""
                 )
             logger.info(f"机器人 {bot_name} 已上线，AppID={self.config.get('appid')}, bot_user_openid={self.bot_user_openid}")
+            # 启动后自动从 config 同步 bot_openids；若为空则打开群免@，避免刚部署时全静默
+            if not getattr(self, 'bot_openids', None):
+                try:
+                    self.config.patch({"bot_openids": [], "rules": {"reply_non_at": True}})
+                    logger.warning("[AUTO-SET] 未配置 bot_openids，已自动开启群免@模式，确保群聊可用")
+                except Exception as e:
+                    logger.warning(f"[AUTO-SET] 写入配置失败: {e}")
             print(f"[READY] 机器人 '{bot_name}' 已上线", flush=True)
         except Exception as e:
             logger.warning(f"获取 bot info 失败: {e}")
