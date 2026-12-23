@@ -37,9 +37,11 @@ class EventHandler:
     # ========== 群消息入口（由 bot.py 注册）==========
 
     def _content_mentions_bot(self, message) -> bool:
-        """从 content 的 <@openid> 标签判断这条群消息是否 @ 了机器人自己。
-        QQ 群机器人经常把 @ 消息走 group_message_create 下发（at=False），
-        所以不能只依赖事件名，必须再看 content。"""
+        """判断群里这条消息是否 @ 机器人自己：
+        1) 事件名 group_at_message_create → is_at=True
+        2) content 里首个 <@openid> 且在已知 bot_openids 中 → True
+        3) 还没配置 bot_openids 时，只要 content 开头有 <@...> 就视为 @ 我
+        """
         import re
         text = (getattr(message, 'content', None) or '')
         mentions = [x for x in re.findall(r'<@([^>]+)>', text) if x]
@@ -47,12 +49,14 @@ class EventHandler:
             return False
         ids = set(str(x) for x in (getattr(self.bot, 'bot_openids', None) or []))
         ids |= set(str(x) for x in self._bot_openids())
-        # 也把 config 里的 owner/bot 字段补齐
         try:
             ids |= set(str(x) for x in (self.config.get('bot_openids') or []))
         except Exception:
             pass
-        return any(m in ids for m in mentions)
+        if ids:
+            return any(m in ids for m in mentions)
+        # 未配置 bot_openids：开头@了人（且不是纯@别人闲聊）先当作@我，宁可多回不可全哑
+        return bool(re.match(r"^\s*<@[^>]+>", text))
 
     async def on_group_message_at(self, message: GroupMessage):
         """群里 @ 机器人的消息"""
@@ -241,13 +245,16 @@ class EventHandler:
         #  - 主人 + 没@我 + @了别人 → 静默不抢话
         #  - 主人 + 没@我 + 没@任何人 → 强制回
         owner = self._is_owner(member_openid)
+        has_owner = bool(self.config.get('owner_openids') or self.config.get('owner_openid'))
         if not is_at:
-            if not owner:
+            if not has_owner:
+                # 没有配置主人/好友：默认群里都可聊，避免全新部署后全员静默
+                logger.info("[NO-OWNER] 未配置主人，默认允许群聊 uid=%s text=%r", member_openid[:8], text[:40])
+            elif not owner:
                 if not reply_non_at and not images:
                     logger.info("[NOAT] 非主人没@我，跳过 uid=%s text=%r", member_openid[:8], text[:40])
                     return
             else:
-                # 主人：从 content 解析被 @ 的人，排除 bot 自己（自动学习）和本人
                 import re
                 at_ids = [x for x in re.findall(r"<@([^>]+)>", text or "") if x]
                 bot_openids = set(str(x) for x in (getattr(self.bot, 'bot_openids', None) or []))
@@ -256,7 +263,6 @@ class EventHandler:
                 if others:
                     logger.info("[OWNER-SILENT] 主人@了别人(%d人)，不抢话", len(others))
                     return
-                # 只@我(或没@人) → 随口说，强制回
                 logger.info("[OWNER-BYPASS] 主人未@他人，放行 uid=%s", member_openid[:8])
         # 继续走下面的流程（AI/规则等）
 
