@@ -177,8 +177,7 @@ class EventHandler:
 
         logger.info(
             f"[GROUP] gid={group_openid} uid={member_openid} "
-            f"at={is_at} bot_ids={getattr(self.bot, 'bot_openids', [])} "
-            f"text={text[:60]!r} images={len(images)}"
+            f"at={is_at} text={text[:60]!r} images={len(images)}"
         )
 
         # ① 去重
